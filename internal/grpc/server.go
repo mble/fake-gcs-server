@@ -159,7 +159,7 @@ func (g *Server) ComposeObject(ctx context.Context, req *pb.ComposeObjectRequest
 	for i, src := range req.SourceObjects {
 		sourceObjNames[i] = src.Name
 	}
-	obj, err := g.backend.ComposeObject(req.DestinationBucket, sourceObjNames, req.DestinationObject, map[string]string{}, "", "", "", "", "", "")
+	obj, err := g.backend.ComposeObject(req.DestinationBucket, sourceObjNames, req.DestinationObject, map[string]string{}, "", "", "", "", "", "", false)
 	return makeObject(obj), err
 }
 

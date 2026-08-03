@@ -2502,6 +2502,166 @@ func TestServiceClientComposeObject(t *testing.T) {
 	})
 }
 
+func TestServiceClientComposeObjectDeleteSourceObjects(t *testing.T) {
+	const bucketName = "compose-delete-source-bucket"
+
+	runServersTest(t, runServersOptions{enableFSBackend: true}, func(t *testing.T, server *Server) {
+		ctx := context.Background()
+		server.CreateBucketWithOpts(CreateBucketOpts{Name: bucketName})
+		client := server.Client()
+		bucket := client.Bucket(bucketName)
+
+		writeObject := func(t *testing.T, name, content string) {
+			t.Helper()
+			writer := bucket.Object(name).NewWriter(ctx)
+			if _, err := writer.Write([]byte(content)); err != nil {
+				t.Fatalf("writing %q: %v", name, err)
+			}
+			if err := writer.Close(); err != nil {
+				t.Fatalf("closing writer for %q: %v", name, err)
+			}
+		}
+
+		readObject := func(t *testing.T, name string) string {
+			t.Helper()
+			reader, err := bucket.Object(name).NewReader(ctx)
+			if err != nil {
+				t.Fatalf("opening %q: %v", name, err)
+			}
+			defer reader.Close()
+			data, err := io.ReadAll(reader)
+			if err != nil {
+				t.Fatalf("reading %q: %v", name, err)
+			}
+			return string(data)
+		}
+
+		tests := []struct {
+			name                string
+			sourceContents      map[string]string
+			sourceNames         []string
+			destinationName     string
+			deleteSourceObjects bool
+			expectedContent     string
+			deletedNames        []string
+			keptNames           []string
+		}{
+			{
+				name:                "deletes source objects when requested",
+				sourceContents:      map[string]string{"delete-src-1": "one", "delete-src-2": "two"},
+				sourceNames:         []string{"delete-src-1", "delete-src-2"},
+				destinationName:     "delete-dst",
+				deleteSourceObjects: true,
+				expectedContent:     "onetwo",
+				deletedNames:        []string{"delete-src-1", "delete-src-2"},
+			},
+			{
+				name:                "keeps source objects by default",
+				sourceContents:      map[string]string{"keep-src-1": "one", "keep-src-2": "two"},
+				sourceNames:         []string{"keep-src-1", "keep-src-2"},
+				destinationName:     "keep-dst",
+				deleteSourceObjects: false,
+				expectedContent:     "onetwo",
+				keptNames:           []string{"keep-src-1", "keep-src-2"},
+			},
+			{
+				name:                "keeps composed destination when destination is a source",
+				sourceContents:      map[string]string{"same-src-1": "one", "same-dst": "two"},
+				sourceNames:         []string{"same-src-1", "same-dst"},
+				destinationName:     "same-dst",
+				deleteSourceObjects: true,
+				expectedContent:     "onetwo",
+				deletedNames:        []string{"same-src-1"},
+				keptNames:           []string{"same-dst"},
+			},
+			{
+				name:                "deletes duplicate source object once",
+				sourceContents:      map[string]string{"duplicate-src": "one"},
+				sourceNames:         []string{"duplicate-src", "duplicate-src"},
+				destinationName:     "duplicate-dst",
+				deleteSourceObjects: true,
+				expectedContent:     "oneone",
+				deletedNames:        []string{"duplicate-src"},
+			},
+		}
+
+		for _, test := range tests {
+			t.Run(test.name, func(t *testing.T) {
+				for name, content := range test.sourceContents {
+					writeObject(t, name, content)
+				}
+
+				sourceObjects := make([]*storage.ObjectHandle, 0, len(test.sourceNames))
+				for _, name := range test.sourceNames {
+					sourceObjects = append(sourceObjects, bucket.Object(name))
+				}
+
+				composer := bucket.Object(test.destinationName).ComposerFrom(sourceObjects...)
+				composer.DeleteSourceObjects = test.deleteSourceObjects
+				attrs, err := composer.Run(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if attrs.Name != test.destinationName {
+					t.Errorf("wrong composed object name\nwant %q\ngot  %q", test.destinationName, attrs.Name)
+				}
+				if content := readObject(t, test.destinationName); content != test.expectedContent {
+					t.Errorf("wrong composed content\nwant %q\ngot  %q", test.expectedContent, content)
+				}
+
+				for _, name := range test.deletedNames {
+					if _, err := bucket.Object(name).Attrs(ctx); !errors.Is(err, storage.ErrObjectNotExist) {
+						t.Errorf("source object %q should be deleted, got err %v", name, err)
+					}
+				}
+				for _, name := range test.keptNames {
+					if _, err := bucket.Object(name).Attrs(ctx); err != nil {
+						t.Errorf("source object %q should exist: %v", name, err)
+					}
+				}
+			})
+		}
+	})
+}
+
+func TestComposeObjectMissingSourceReturnsNotFound(t *testing.T) {
+	const bucketName = "compose-missing-source-bucket"
+
+	runServersTest(t, runServersOptions{enableFSBackend: true}, func(t *testing.T, server *Server) {
+		server.CreateBucketWithOpts(CreateBucketOpts{Name: bucketName})
+
+		requestBody := map[string]any{
+			"sourceObjects": []map[string]string{
+				{"name": "missing-source"},
+			},
+			"deleteSourceObjects": true,
+			"destination": map[string]string{
+				"name": "destination",
+			},
+		}
+		body, err := json.Marshal(requestBody)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		url := fmt.Sprintf("%s/storage/v1/b/%s/o/destination/compose", server.URL(), bucketName)
+		req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := server.HTTPClient().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+
+		if resp.StatusCode != http.StatusNotFound {
+			body, _ := io.ReadAll(resp.Body)
+			t.Fatalf("wrong status for missing compose source\nwant %d\ngot  %d\nbody %s", http.StatusNotFound, resp.StatusCode, body)
+		}
+	})
+}
+
 func TestServiceClientRewriteObjectNonExistentDestBucket(t *testing.T) {
 	const (
 		content     = "some content"

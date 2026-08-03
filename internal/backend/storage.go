@@ -5,7 +5,12 @@
 // Package backend provides the backends used by fake-gcs-server.
 package backend
 
-import "cloud.google.com/go/storage"
+import (
+	"errors"
+	"os"
+
+	"cloud.google.com/go/storage"
+)
 
 type Conditions interface {
 	ConditionsMet(activeGeneration int64) bool
@@ -33,7 +38,7 @@ type Storage interface {
 	DeleteObject(bucketName, objectName string) error
 	PatchObject(bucketName, objectName string, attrsToUpdate ObjectAttrs) (StreamingObject, error)
 	UpdateObject(bucketName, objectName string, attrsToUpdate ObjectAttrs) (StreamingObject, error)
-	ComposeObject(bucketName string, objectNames []string, destinationName string, metadata map[string]string, contentType string, contentEncoding string, contentDisposition string, contentLanguage string, cacheControl string, storageClass string) (StreamingObject, error)
+	ComposeObject(bucketName string, objectNames []string, destinationName string, metadata map[string]string, contentType string, contentEncoding string, contentDisposition string, contentLanguage string, cacheControl string, storageClass string, deleteSourceObjects bool) (StreamingObject, error)
 	DeleteAllFiles() error
 }
 
@@ -43,6 +48,11 @@ func (e Error) Error() string { return string(e) }
 
 const (
 	BucketNotFound     = Error("bucket not found")
+	ObjectNotFound     = Error("object not found")
 	BucketNotEmpty     = Error("bucket must be empty prior to deletion")
 	PreConditionFailed = Error("Precondition failed")
 )
+
+func IsNotFound(err error) bool {
+	return errors.Is(err, BucketNotFound) || errors.Is(err, ObjectNotFound) || errors.Is(err, os.ErrNotExist)
+}

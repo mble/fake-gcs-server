@@ -5,7 +5,6 @@
 package backend
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -218,7 +217,7 @@ func (s *storageMemory) getBucketInMemory(name string) (bucketInMemory, error) {
 	if bucketInMemory, found := s.buckets[name]; found {
 		return bucketInMemory, nil
 	}
-	return bucketInMemory{}, fmt.Errorf("no bucket named %s", name)
+	return bucketInMemory{}, BucketNotFound
 }
 
 // DeleteBucket removes the bucket from the backend.
@@ -310,7 +309,7 @@ func (s *storageMemory) GetObjectWithGeneration(bucketName, objectName string, g
 	}
 	index := findObject(obj, listToConsider, matchGeneration)
 	if index < 0 {
-		return obj.StreamingObject(), errors.New("object not found")
+		return obj.StreamingObject(), ObjectNotFound
 	}
 
 	return listToConsider[index].StreamingObject(), nil
@@ -362,8 +361,9 @@ func (s *storageMemory) UpdateObject(bucketName, objectName string, attrsToUpdat
 	return obj, nil
 }
 
-func (s *storageMemory) ComposeObject(bucketName string, objectNames []string, destinationName string, metadata map[string]string, contentType string, contentEncoding string, contentDisposition string, contentLanguage string, cacheControl string, storageClass string) (StreamingObject, error) {
+func (s *storageMemory) ComposeObject(bucketName string, objectNames []string, destinationName string, metadata map[string]string, contentType string, contentEncoding string, contentDisposition string, contentLanguage string, cacheControl string, storageClass string, deleteSourceObjects bool) (StreamingObject, error) {
 	var data []byte
+	sourceNamesToDelete := make(map[string]struct{}, len(objectNames))
 	for _, n := range objectNames {
 		obj, err := s.GetObject(bucketName, n)
 		if err != nil {
@@ -374,6 +374,15 @@ func (s *storageMemory) ComposeObject(bucketName string, objectNames []string, d
 			return StreamingObject{}, err
 		}
 		data = append(data, objectContent...)
+		sourceNamesToDelete[n] = struct{}{}
+	}
+
+	if deleteSourceObjects {
+		for name := range sourceNamesToDelete {
+			if err := s.DeleteObject(bucketName, name); err != nil {
+				return StreamingObject{}, err
+			}
+		}
 	}
 
 	var dest Object

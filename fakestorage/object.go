@@ -1404,7 +1404,8 @@ func (s *Server) composeObject(r *http.Request) jsonResponse {
 		SourceObjects []struct {
 			Name string
 		}
-		Destination struct {
+		DeleteSourceObjects bool
+		Destination         struct {
 			Bucket             string
 			ContentType        string
 			ContentEncoding    string
@@ -1438,8 +1439,14 @@ func (s *Server) composeObject(r *http.Request) jsonResponse {
 		sourceNames = append(sourceNames, n.Name)
 	}
 
-	backendObj, err := s.backend.ComposeObject(bucketName, sourceNames, destinationObject, composeRequest.Destination.Metadata, composeRequest.Destination.ContentType, composeRequest.Destination.ContentEncoding, composeRequest.Destination.ContentDisposition, composeRequest.Destination.ContentLanguage, composeRequest.Destination.CacheControl, composeRequest.Destination.StorageClass)
+	backendObj, err := s.backend.ComposeObject(bucketName, sourceNames, destinationObject, composeRequest.Destination.Metadata, composeRequest.Destination.ContentType, composeRequest.Destination.ContentEncoding, composeRequest.Destination.ContentDisposition, composeRequest.Destination.ContentLanguage, composeRequest.Destination.CacheControl, composeRequest.Destination.StorageClass, composeRequest.DeleteSourceObjects)
 	if err != nil {
+		if backend.IsNotFound(err) {
+			return jsonResponse{
+				status:       http.StatusNotFound,
+				errorMessage: err.Error(),
+			}
+		}
 		return jsonResponse{
 			status:       http.StatusInternalServerError,
 			errorMessage: "Error running compose",

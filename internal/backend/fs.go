@@ -396,6 +396,11 @@ func openObjectAndSetSize(obj *StreamingObject, path string) error {
 
 func (s *storageFS) getObjectAttrs(bucketName, objectName string) (ObjectAttrs, error) {
 	path := filepath.Join(s.rootDir, url.PathEscape(bucketName), objectName)
+	info, err := os.Stat(path)
+	if err != nil {
+		return ObjectAttrs{}, fmt.Errorf("failed to stat: %w", err)
+	}
+
 	encoded, err := s.mh.read(path)
 	if err != nil {
 		return ObjectAttrs{}, err
@@ -404,11 +409,6 @@ func (s *storageFS) getObjectAttrs(bucketName, objectName string) (ObjectAttrs, 
 	var attrs ObjectAttrs
 	if err = json.Unmarshal(encoded, &attrs); err != nil {
 		return ObjectAttrs{}, err
-	}
-
-	info, err := os.Stat(path)
-	if err != nil {
-		return ObjectAttrs{}, fmt.Errorf("failed to stat: %w", err)
 	}
 
 	attrs.Name = filepath.ToSlash(objectName)
@@ -458,35 +458,32 @@ func (s *storageFS) UpdateObject(bucketName, objectName string, attrsToUpdate Ob
 	return s.CreateObject(obj, NoConditions{})
 }
 
-type concatenatedContent struct {
-	io.Reader
-}
-
-func (c concatenatedContent) Close() error {
-	return errors.New("not implemented")
-}
-
-func (c concatenatedContent) Seek(offset int64, whence int) (int64, error) {
-	return 0, errors.New("not implemented")
-}
-
-func concatObjectReaders(objects []StreamingObject) io.ReadSeekCloser {
-	readers := make([]io.Reader, len(objects))
-	for i := range objects {
-		readers[i] = objects[i].Content
-	}
-	return concatenatedContent{io.MultiReader(readers...)}
-}
-
-func (s *storageFS) ComposeObject(bucketName string, objectNames []string, destinationName string, metadata map[string]string, contentType string, contentEncoding string, contentDisposition string, contentLanguage string, cacheControl string, storageClass string) (StreamingObject, error) {
-	var sourceObjects []StreamingObject
+func (s *storageFS) ComposeObject(bucketName string, objectNames []string, destinationName string, metadata map[string]string, contentType string, contentEncoding string, contentDisposition string, contentLanguage string, cacheControl string, storageClass string, deleteSourceObjects bool) (StreamingObject, error) {
+	var data []byte
+	sourceNamesToDelete := make(map[string]struct{}, len(objectNames))
 	for _, n := range objectNames {
 		obj, err := s.GetObject(bucketName, n)
 		if err != nil {
 			return StreamingObject{}, err
 		}
-		defer obj.Close()
-		sourceObjects = append(sourceObjects, obj)
+		objectContent, readErr := io.ReadAll(obj.Content)
+		closeErr := obj.Close()
+		if readErr != nil {
+			return StreamingObject{}, readErr
+		}
+		if closeErr != nil {
+			return StreamingObject{}, closeErr
+		}
+		data = append(data, objectContent...)
+		sourceNamesToDelete[n] = struct{}{}
+	}
+
+	if deleteSourceObjects {
+		for name := range sourceNamesToDelete {
+			if err := s.DeleteObject(bucketName, name); err != nil {
+				return StreamingObject{}, err
+			}
+		}
 	}
 
 	now := time.Now().Format(timestampFormat)
@@ -505,7 +502,7 @@ func (s *storageFS) ComposeObject(bucketName string, objectNames []string, desti
 		},
 	}
 
-	dest.Content = concatObjectReaders(sourceObjects)
+	dest.Content = noopSeekCloser{bytes.NewReader(data)}
 	dest.Metadata = metadata
 
 	result, err := s.CreateObject(dest, NoConditions{})
